@@ -34,7 +34,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 HERE = Path(__file__).resolve().parent
 
 
@@ -179,6 +179,53 @@ def dependency_info():
     return status, result, summary
 
 
+def windows_display_info():
+    """读取 Windows 原生分辨率、DPI、虚拟桌面和刷新率。"""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
+        gdi32.GetDeviceCaps.argtypes = [wintypes.HDC, ctypes.c_int]
+        gdi32.GetDeviceCaps.restype = ctypes.c_int
+
+        metrics = lambda index: user32.GetSystemMetrics(index)
+        info = {
+            "primary_size": [metrics(0), metrics(1)],
+            "virtual_screen_origin": [metrics(76), metrics(77)],
+            "virtual_screen_size": [metrics(78), metrics(79)],
+            "monitor_count": metrics(80),
+        }
+        hdc = user32.GetDC(None)
+        if not hdc:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            caps = {
+                "dpi_x": 88,
+                "dpi_y": 89,
+                "desktop_width": 118,
+                "desktop_height": 117,
+                "refresh_hz": 116,
+                "bits_per_pixel": 12,
+            }
+            for name, index in caps.items():
+                info[name] = gdi32.GetDeviceCaps(hdc, index)
+        finally:
+            user32.ReleaseDC(None, hdc)
+        return info
+    except Exception as exc:
+        return {"error": "%s: %s" % (type(exc).__name__, exc)}
+
+
 def display_environment():
     names = (
         "DISPLAY",
@@ -206,9 +253,26 @@ def display_environment():
                     "refresh_hz": float(current.group(1)) if current else None,
                 })
         result["current_modes"] = modes
-    has_display = bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY") or platform.system() == "Windows")
-    status = "info" if has_display else "warn"
-    summary = "显示环境: " + (", ".join("%s=%s" % item for item in env.items()) if env else "未检测到 DISPLAY/WAYLAND_DISPLAY")
+
+    if platform.system() == "Windows":
+        result["windows"] = windows_display_info()
+        status = "info"
+        if result["windows"] and "error" not in result["windows"]:
+            summary = "Windows 桌面 %dx%d，刷新率 %s Hz，DPI %s" % (
+                result["windows"]["primary_size"][0],
+                result["windows"]["primary_size"][1],
+                result["windows"].get("refresh_hz"),
+                result["windows"].get("dpi_x"),
+            )
+        else:
+            summary = "Windows 桌面；原生显示信息读取失败，详见本项 data"
+    else:
+        has_display = bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+        status = "info" if has_display else "warn"
+        summary = "显示环境: " + (
+            ", ".join("%s=%s" % item for item in env.items())
+            if env else "未检测到 DISPLAY/WAYLAND_DISPLAY"
+        )
     return status, result, summary
 
 
@@ -232,7 +296,7 @@ def tk_screen_info():
             "screen_mm_height": root.winfo_screenmmheight(),
             "screen_depth": root.winfo_screendepth(),
             "screen_visual": root.winfo_screenvisual(),
-            "max_size": list(root.winfo_maxsize()),
+            "max_size": list(root.maxsize()),
             "pixels_per_inch": round(float(root.winfo_fpixels("1i")), 3),
             "tk_scaling": float(root.tk.call("tk", "scaling")),
             "expected_by_sender": [2560, 1440],
